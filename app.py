@@ -12,11 +12,11 @@ models, metrics = load()
 st.title("RF-PHANTOM link monitor")
 if st.sidebar.radio("Source", ["Simulation", "Live log"]) == "Live log":
     path = st.sidebar.text_input("Log file written by live.py", "flight_log.csv")
-    st.info("Live readings from one feed. Advisory only; predictions are not validated on real flights.")
+    st.info("Live readings. Risk figures are for feed A only. Advisory only; predictions are not validated on real flights.")
     @st.fragment(run_every=1)
     def live():
         try:
-            d = pd.read_csv(path, on_bad_lines="skip").dropna().tail(300)
+            d = pd.read_csv(path, on_bad_lines="skip").dropna(subset=["cause"]).tail(300)
             now = d.iloc[-1]
         except (OSError, IndexError, pd.errors.EmptyDataError):
             st.write("Waiting for data. Start live.py in another terminal."); return
@@ -27,7 +27,8 @@ if st.sidebar.radio("Source", ["Simulation", "Live log"]) == "Live log":
         else: st.success("No near-term degradation predicted")
         for c, h in zip(st.columns(3), core.HORIZONS): c.metric(f"Risk in {h} s", f"{now[f'p{h}']:.0%}")
         st.write(f"Probable cause: **{now.cause}**")
-        for col in ("quality", "occupancy", "roll"):
+        for col in ("quality", "quality2", "occupancy", "roll"):
+            if col not in d or d[col].isna().all(): continue
             st.caption(col); st.line_chart(d.set_index("time")[[col]], height=150)
     live(); st.stop()
 st.warning("Simulated data. Advisory only: this software sends no commands to the aircraft.")
