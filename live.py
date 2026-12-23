@@ -1,0 +1,68 @@
+"""Live monitor: ArduPilot telemetry over MAVLink, plus optional FPV video capture.
+No SDR yet: RF inputs are held at a quiet baseline, so RF causes cannot be detected."""
+import argparse, csv, math, time
+from collections import deque
+import numpy as np, pandas as pd
+from pymavlink import mavutil
+import core
+
+class Video:
+    def __init__(self, src):
+        import cv2
+        self.cv, self.cap = cv2, cv2.VideoCapture(int(src) if src.isdigit() else src)
+        if not self.cap.isOpened(): raise SystemExit(f"Cannot open video source {src}")
+        self.prev, self.best, self.frozen = None, 1.0, 0
+    def read(self):
+        """Placeholder quality score 0..100 from sharpness and freeze; calibrate on real feeds."""
+        ok, frame = self.cap.read()
+        if not ok: return 0.0, 1.0
+        g = self.cv.resize(self.cv.cvtColor(frame, self.cv.COLOR_BGR2GRAY), (320, 240))
+        sharp = self.cv.Laplacian(g, self.cv.CV_64F).var(); self.best = max(self.best, sharp)
+        same = self.prev is not None and np.mean(self.cv.absdiff(g, self.prev)) < .5
+        self.frozen = self.frozen + 1 if same else 0; self.prev = g
+        freeze = min(self.frozen/core.HZ, 1.0)
+        return float(100*min(sharp/self.best, 1)*(1-freeze)), freeze
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--mavlink", default="tcp:127.0.0.1:5760", help="SITL, udp:..., or serial port")
+    p.add_argument("--baud", type=int, default=57600)
+    p.add_argument("--video", help="capture index or file")
+    p.add_argument("--seconds", type=float, default=0, help="0 = run until Ctrl+C")
+    p.add_argument("--log", default="flight_log.csv")
+    a = p.parse_args()
+    link = mavutil.mavlink_connection(a.mavlink, baud=a.baud)
+    if not link.wait_heartbeat(timeout=30): raise SystemExit("No heartbeat from the autopilot")
+    print("Connected to system", link.target_system)
+    # Only request sent to the vehicle: ask for telemetry streams.
+    link.mav.request_data_stream_send(link.target_system, link.target_component,
+                                      mavutil.mavlink.MAV_DATA_STREAM_ALL, core.HZ, 1)
+    video = Video(a.video) if a.video else None
+    if not video: print("No video source: video quality assumed healthy, no degradation can be detected")
+    models = core.train(core.datasets()[0])
+    s = dict(noise=-95, occupancy=.12, interf=-85, bursts=1, quality=85, freeze=0, sync=1,
+             roll=0, pitch=0, yaw=0, speed=0, tlq=100)
+    window, start, tick, last_msg, seen = deque(maxlen=10*core.HZ), time.time(), time.time(), time.time(), set()
+    with open(a.log, "w", newline="") as f:
+        out = csv.DictWriter(f, ["time", *s, "p1", "p3", "p5", "cause"]); out.writeheader()
+        while not a.seconds or time.time() - start < a.seconds:
+            while (m := link.recv_match(blocking=False)) is not None:
+                if m.get_srcSystem() != link.target_system: continue
+                kind, last_msg = m.get_type(), time.time(); seen.add(kind)
+                if kind == "ATTITUDE":
+                    s.update(roll=math.degrees(m.roll), pitch=math.degrees(m.pitch), yaw=math.degrees(m.yaw) % 360)
+                elif kind == "VFR_HUD": s["speed"] = m.groundspeed
+                elif kind == "RADIO_STATUS": s["tlq"] = 100*min(m.rssi, m.remrssi)/254
+            if video: s["quality"], s["freeze"] = video.read(); s["sync"] = min(s["quality"]/80, 1)
+            if time.time() - last_msg > 2: s["tlq"] = 0
+            window.append(dict(s))
+            df = pd.DataFrame(window); now = core.predict(models, df).iloc[-1]
+            why = core.cause(df)[0]
+            out.writerow(dict(time=round(time.time(), 2), **s, p1=now.p1, p3=now.p3, p5=now.p5, cause=why))
+            if len(window) % core.HZ == 0 or int((time.time()-start)*core.HZ) % core.HZ == 0:
+                print(f"roll {s['roll']:6.1f} yaw {s['yaw']:5.1f} video {s['quality']:3.0f} " +
+                      ('CRITICAL' if s['quality'] < core.CRIT else f'risk3s {now.p3:4.0%}') + f' | {why}', flush=True)
+            tick += 1/core.HZ; time.sleep(max(0, tick - time.time()))
+    print("Messages received:", ", ".join(sorted(seen & {"HEARTBEAT","ATTITUDE","VFR_HUD","RADIO_STATUS","SYS_STATUS","GPS_RAW_INT","GLOBAL_POSITION_INT"})))
+
+if __name__ == "__main__": main()
