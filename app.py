@@ -22,6 +22,9 @@ if st.sidebar.radio("Source", ["Simulation", "Live log"]) == "Live log":
             st.write("Waiting for data. Start live.py in another terminal."); return
         age = time.time() - now.time
         if age > 3: st.error(f"Stale: no new data for {age:.0f} s"); return
+        if "alt_ft" in d:
+            st.metric("Height above takeoff point (ft)", "no data" if now.alt_ft == -1 else f"{now.alt_ft:.1f}")
+            if now.alt_ft >= 20: st.error("Near the 25 ft limit: descend")
         if now.quality < core.CRIT: st.error("Critical: feed unreliable now")
         elif now.p3 > .5: st.warning("Degradation likely soon")
         else: st.success("No near-term degradation predicted")

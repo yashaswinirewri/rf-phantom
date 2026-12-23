@@ -62,7 +62,7 @@ def main():
     video2 = Video(a.video2) if a.video2 else None
     models = core.train(core.datasets()[0])
     s = dict(noise=-95, occupancy=.12, interf=-85, bursts=1, quality=85, freeze=0, sync=1,
-             roll=0, pitch=0, yaw=0, speed=0, tlq=100)
+             roll=0, pitch=0, yaw=0, speed=0, tlq=100, alt_ft=-1)          # -1 = no altitude yet
     window, start, tick, last_msg, seen = deque(maxlen=10*core.HZ), time.time(), time.time(), time.time(), set()
     with open(a.log, "w", newline="") as f:
         out = csv.DictWriter(f, ["time", *s, "p1", "p3", "p5", "cause", "quality2"]); out.writeheader()
@@ -72,6 +72,7 @@ def main():
                 kind, last_msg = m.get_type(), time.time(); seen.add(kind)
                 if kind == "ATTITUDE":
                     s.update(roll=math.degrees(m.roll), pitch=math.degrees(m.pitch), yaw=math.degrees(m.yaw) % 360)
+                elif kind == "GLOBAL_POSITION_INT": s["alt_ft"] = round(m.relative_alt/304.8, 1)
                 elif kind == "VFR_HUD": s["speed"] = m.groundspeed
                 elif kind == "RADIO_STATUS": s["tlq"] = 100*min(m.rssi, m.remrssi)/254
             if video: s["quality"], s["freeze"] = video.read(); s["sync"] = min(s["quality"]/80, 1)
@@ -88,7 +89,7 @@ def main():
                 why = receiver_cause(s, video.static if video else False, q2, why)
             out.writerow(dict(time=round(time.time(), 2), **s, p1=now.p1, p3=now.p3, p5=now.p5, cause=why, quality2=q2)); f.flush()
             if len(window) % core.HZ == 0 or int((time.time()-start)*core.HZ) % core.HZ == 0:
-                print(f"roll {s['roll']:6.1f} yaw {s['yaw']:5.1f} video {s['quality']:3.0f} " +
+                print(("HEIGHT LIMIT " if s['alt_ft'] >= 20 else "") + f"alt {s['alt_ft']:4.1f} ft roll {s['roll']:6.1f} yaw {s['yaw']:5.1f} video {s['quality']:3.0f} " +
                       ('CRITICAL' if s['quality'] < core.CRIT else f'risk3s {now.p3:4.0%}') + (f' | B {q2:3.0f}' if q2 is not None else '') + f' | {why}', flush=True)
             tick += 1/core.HZ; time.sleep(max(0, tick - time.time()))
     print("Messages received:", ", ".join(sorted(seen & {"HEARTBEAT","ATTITUDE","VFR_HUD","RADIO_STATUS","SYS_STATUS","GPS_RAW_INT","GLOBAL_POSITION_INT"})))
