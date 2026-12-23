@@ -17,11 +17,16 @@ class Video:
         ok, frame = self.cap.read()
         if not ok: return 0.0, 1.0
         g = self.cv.resize(self.cv.cvtColor(frame, self.cv.COLOR_BGR2GRAY), (320, 240))
-        sharp = self.cv.Laplacian(g, self.cv.CV_64F).var(); self.best = max(self.best, sharp)
+        # Static has little similarity between neighbouring pixels; a real picture has a lot.
+        raw = self.cv.cvtColor(frame, self.cv.COLOR_BGR2GRAY).astype(float)
+        corr = np.corrcoef(raw[:, :-2].ravel(), raw[:, 2:].ravel())[0, 1] if raw.std() > 1 else 1.0
+        clean = float(np.clip((corr - .3)/.4, 0, 1))      # thresholds need calibration on your receiver
+        sharp = self.cv.Laplacian(g, self.cv.CV_64F).var()
+        if clean == 1: self.best = max(self.best, sharp)  # static must not raise the reference
         same = self.prev is not None and np.mean(self.cv.absdiff(g, self.prev)) < .5
         self.frozen = self.frozen + 1 if same else 0; self.prev = g
         freeze = min(self.frozen/core.HZ, 1.0)
-        return float(100*min(sharp/self.best, 1)*(1-freeze)), freeze
+        return float(100*min(sharp/self.best, 1)*(1-freeze)*clean), freeze
 
 def main():
     p = argparse.ArgumentParser()
