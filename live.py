@@ -1,5 +1,5 @@
 """Live monitor: ArduPilot telemetry over MAVLink, plus optional FPV video capture.
-No SDR yet: RF inputs are held at a quiet baseline, so RF causes cannot be detected."""
+Without --sdr, RF inputs are held at a quiet baseline, so RF causes cannot be detected."""
 import argparse, csv, math, time
 from collections import deque
 import numpy as np, pandas as pd
@@ -30,6 +30,7 @@ def main():
     p.add_argument("--video", help="capture index or file")
     p.add_argument("--seconds", type=float, default=0, help="0 = run until Ctrl+C")
     p.add_argument("--log", default="flight_log.csv")
+    p.add_argument("--sdr", type=float, metavar="MHZ", help="use a HackRF; your VTX frequency in MHz")
     a = p.parse_args()
     link = mavutil.mavlink_connection(a.mavlink, baud=a.baud)
     if not link.wait_heartbeat(timeout=30): raise SystemExit("No heartbeat from the autopilot")
@@ -39,6 +40,10 @@ def main():
                                       mavutil.mavlink.MAV_DATA_STREAM_ALL, core.HZ, 1)
     video = Video(a.video) if a.video else None
     if not video: print("No video source: video quality assumed healthy, no degradation can be detected")
+    radio = None
+    if a.sdr:
+        import sdr
+        radio = sdr.HackRF(a.sdr)
     models = core.train(core.datasets()[0])
     s = dict(noise=-95, occupancy=.12, interf=-85, bursts=1, quality=85, freeze=0, sync=1,
              roll=0, pitch=0, yaw=0, speed=0, tlq=100)
@@ -54,11 +59,15 @@ def main():
                 elif kind == "VFR_HUD": s["speed"] = m.groundspeed
                 elif kind == "RADIO_STATUS": s["tlq"] = 100*min(m.rssi, m.remrssi)/254
             if video: s["quality"], s["freeze"] = video.read(); s["sync"] = min(s["quality"]/80, 1)
+            if radio:
+                rf = radio.read()
+                if rf: s.update(rf)
+                elif int(time.time()-start) % 5 == 0 and len(window) % core.HZ == 0: print("SDR: calibrating or no data")
             if time.time() - last_msg > 2: s["tlq"] = 0
             window.append(dict(s))
             df = pd.DataFrame(window); now = core.predict(models, df).iloc[-1]
             why = core.cause(df)[0]
-            out.writerow(dict(time=round(time.time(), 2), **s, p1=now.p1, p3=now.p3, p5=now.p5, cause=why))
+            out.writerow(dict(time=round(time.time(), 2), **s, p1=now.p1, p3=now.p3, p5=now.p5, cause=why)); f.flush()
             if len(window) % core.HZ == 0 or int((time.time()-start)*core.HZ) % core.HZ == 0:
                 print(f"roll {s['roll']:6.1f} yaw {s['yaw']:5.1f} video {s['quality']:3.0f} " +
                       ('CRITICAL' if s['quality'] < core.CRIT else f'risk3s {now.p3:4.0%}') + f' | {why}', flush=True)

@@ -10,6 +10,26 @@ def load():
 
 models, metrics = load()
 st.title("RF-PHANTOM link monitor")
+if st.sidebar.radio("Source", ["Simulation", "Live log"]) == "Live log":
+    path = st.sidebar.text_input("Log file written by live.py", "flight_log.csv")
+    st.info("Live readings from one feed. Advisory only; predictions are not validated on real flights.")
+    @st.fragment(run_every=1)
+    def live():
+        try:
+            d = pd.read_csv(path, on_bad_lines="skip").dropna().tail(300)
+            now = d.iloc[-1]
+        except (OSError, IndexError, pd.errors.EmptyDataError):
+            st.write("Waiting for data. Start live.py in another terminal."); return
+        age = time.time() - now.time
+        if age > 3: st.error(f"Stale: no new data for {age:.0f} s"); return
+        if now.quality < core.CRIT: st.error("Critical: feed unreliable now")
+        elif now.p3 > .5: st.warning("Degradation likely soon")
+        else: st.success("No near-term degradation predicted")
+        for c, h in zip(st.columns(3), core.HORIZONS): c.metric(f"Risk in {h} s", f"{now[f'p{h}']:.0%}")
+        st.write(f"Probable cause: **{now.cause}**")
+        for col in ("quality", "occupancy", "roll"):
+            st.caption(col); st.line_chart(d.set_index("time")[[col]], height=150)
+    live(); st.stop()
 st.warning("Simulated data. Advisory only: this software sends no commands to the aircraft.")
 a = st.sidebar.selectbox("FPV-A scenario", core.SCENARIOS, index=1)
 b = st.sidebar.selectbox("FPV-B scenario", core.SCENARIOS, index=0)
